@@ -1,5 +1,7 @@
 """Policy enforcement, refusal invariants, action sequences, and validation edge cases."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 from tests.conftest import call_tool, read_action_log
 
 
@@ -383,3 +385,112 @@ def test_reschedule_resorts_upcoming_sessions_chronologically(client):
 
     after = call_tool(client, "list_sessions", "P014", "parent", {"student_id": "ST014", "status": "upcoming"})
     assert [s["session_id"] for s in after["data"]["sessions"]] == ["S005", "S067"]
+
+
+def test_unknown_ids_datetime_formats_noop_and_self_overlap(client_and_log):
+    client, log_path = client_and_log
+
+    # Unknown IDs -> not_found
+    assert call_tool(client, "get_roadmap", "P001", "parent", {"student_id": "ST999"})["error"]["code"] == "not_found"
+    r_s999 = call_tool(
+        client,
+        "reschedule_session",
+        "P001",
+        "parent",
+        {"session_id": "S999", "new_datetime": "2026-12-28T17:00:00+05:30"},
+    )
+    assert r_s999["error"]["code"] == "not_found"
+
+    # Invalid calendar date -> invalid_request
+    r_feb30 = call_tool(
+        client,
+        "reschedule_session",
+        "ST001",
+        "teen",
+        {"session_id": "S001", "new_datetime": "2026-02-30T17:30:00+05:30"},
+    )
+    assert r_feb30["error"]["code"] == "invalid_request"
+
+    # Same-time no-op refused and does NOT consume quota
+    r_noop = call_tool(
+        client,
+        "reschedule_session",
+        "ST001",
+        "teen",
+        {"session_id": "S001", "new_datetime": "2026-12-22T18:00:00+05:30"},
+    )
+    assert r_noop["error"]["code"] == "invalid_request"
+    assert read_action_log(log_path) == []
+
+    # Self-overlap (+15m shift of S001) allowed
+    r_shift = call_tool(
+        client,
+        "reschedule_session",
+        "ST001",
+        "teen",
+        {"session_id": "S001", "new_datetime": "2026-12-22T18:15:00+05:30"},
+    )
+    assert r_shift["ok"] is True
+
+    # Naive ISO datetime defaults to Asia/Kolkata (+05:30)
+    r_naive = call_tool(
+        client,
+        "reschedule_session",
+        "ST001",
+        "teen",
+        {"session_id": "S001", "new_datetime": "2026-12-28T17:30:00"},
+    )
+    assert r_naive["ok"] is True
+    assert r_naive["data"]["session"]["start"] == "2026-12-28T17:30:00+05:30"
+
+    # UTC Z datetime converts accurately to Asia/Kolkata (+05:30)
+    r_utc = call_tool(
+        client,
+        "reschedule_session",
+        "ST001",
+        "teen",
+        {"session_id": "S001", "new_datetime": "2026-12-28T13:00:00Z"},
+    )
+    assert r_utc["ok"] is True
+    assert r_utc["data"]["session"]["start"] == "2026-12-28T18:30:00+05:30"
+
+    # Exact 12-hour boundary (meta.now 10:00 + 12h = 22:00) allowed for another session
+    r_exact12 = call_tool(
+        client,
+        "reschedule_session",
+        "P002",
+        "parent",
+        {"session_id": "S020", "new_datetime": "2026-12-21T22:00:00+05:30"},
+    )
+    assert r_exact12["ok"] is True
+
+
+def test_concurrent_reschedules_respect_monthly_quota(client_and_log):
+    client, log_path = client_and_log
+    slots = [
+        ("S003", "2026-12-23T19:00:00+05:30"),
+        ("S004", "2026-12-24T19:00:00+05:30"),
+        ("S036", "2027-01-06T18:30:00+05:30"),
+        ("S003", "2026-12-25T16:00:00+05:30"),
+        ("S004", "2026-12-27T16:00:00+05:30"),
+        ("S036", "2027-01-07T16:00:00+05:30"),
+    ]
+
+    def attempt(pair):
+        sid, dt = pair
+        return call_tool(
+            client,
+            "reschedule_session",
+            "P004",
+            "parent",
+            {"session_id": sid, "new_datetime": dt},
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(attempt, slots))
+
+    ok_count = sum(1 for r in results if r["ok"])
+    fail_count = sum(1 for r in results if not r["ok"])
+    assert ok_count == 3
+    assert fail_count == 3
+    assert len(read_action_log(log_path)) == 3

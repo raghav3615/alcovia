@@ -22,12 +22,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "list_students",
         "description": (
-            "List the students that the authenticated caller is authorized to view or act for, "
-            "optionally filtered by a case-insensitive partial student name. "
-            "Call this first when you do not yet know a student's canonical student_id (for example, "
-            "when a parent has multiple children or a coach manages several students) or need to check "
-            "whether a student's status is 'active' or 'paused'. "
-            "Returns only students linked to caller_id under the given role; never reveals other families' students. "
+            "List students the caller is authorized to view or act for (returns student_id, name, grade, coach_id, "
+            "status), optionally filtered by case-insensitive partial name. "
+            "Call this first when student_id is unknown (e.g. multi-child parent or coach) or to check if a student "
+            "is 'active' or 'paused'. Never reveals other families' students. "
             "Errors: 'invalid_request' for malformed input; 'forbidden' if caller_id/role is unrecognized."
         ),
         "input_schema": {
@@ -45,14 +43,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "get_roadmap",
         "description": (
-            "Retrieve a student's personal roadmap containing goals, milestones, statuses "
-            "('done', 'in_progress', 'not_started'), and due dates (YYYY-MM-DD). "
+            "Retrieve a student's personal roadmap (student_id, updated_at, goals with milestones, status "
+            "'done'|'in_progress'|'not_started', and due_date YYYY-MM-DD). "
             "Requires a canonical student_id (call list_students first if unknown). "
             "Cross-checks newer coach progress logs: if a newer log contradicts a milestone marked 'done', "
-            "the milestone status is adjusted and a 'warnings' list plus milestone 'note' explain the discrepancy. "
+            "its status is adjusted to 'in_progress' with a milestone 'note' and top-level 'warnings' list. "
             "Errors: 'not_found' if the student does not exist or has no roadmap yet (e.g. newly joined); "
             "'forbidden' if caller cannot access the student; "
-            "'needs_clarification' if student_id is omitted by a multi-student caller."
+            "'needs_clarification' if student_id is omitted by a multi-student caller or matches multiple names."
         ),
         "input_schema": {
             "type": "object",
@@ -69,10 +67,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "list_sessions",
         "description": (
-            "List a student's mentor 1-on-1 sessions sorted by start time earliest-first in Asia/Kolkata (+05:30). "
-            "Pass status='upcoming' for future active scheduled sessions (excludes past and cancelled sessions), "
-            "status='past' for sessions whose start time has passed, or omit status for all sessions. "
-            "Internal mentor notes are never included in the response. "
+            "List a student's mentor 1-on-1 sessions (session_id, student_id, type, mentor_name, start, "
+            "duration_min, status, summary) sorted earliest-first in Asia/Kolkata (+05:30). "
+            "Relative to simulated now ('2026-12-21T10:00:00+05:30'), pass status='upcoming' for future active "
+            "scheduled sessions (excludes past and cancelled), status='past' for sessions already started, "
+            "or omit status for all sessions including cancelled ones. Internal mentor notes are never returned. "
             "Errors: 'forbidden' if caller cannot access student_id; 'not_found' if student_id does not exist; "
             "'invalid_request' if status is not 'upcoming' or 'past'; "
             "'needs_clarification' if student_id is omitted by a multi-student caller."
@@ -100,9 +99,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "get_progress",
         "description": (
-            "Retrieve dated coach progress log entries for a student, sorted earliest-first with ISO YYYY-MM-DD dates. "
-            "Optional 'from' and 'to' parameters (YYYY-MM-DD, both inclusive) restrict the date range. "
-            "Returns an empty 'entries' list when no logs fall in the requested range. "
+            "Retrieve dated coach progress log entries (log_id, student_id, date, text) sorted earliest-first "
+            "with ISO YYYY-MM-DD dates. Optional 'from' and 'to' (YYYY-MM-DD, both inclusive) filter the range. "
+            "Returns {'entries': []} when no logs fall in the requested range. "
             "Errors: 'forbidden' if caller cannot access student_id; 'not_found' if student_id does not exist; "
             "'invalid_request' if dates are malformed or 'from' is after 'to'; "
             "'needs_clarification' if student_id is omitted by a multi-student caller."
@@ -132,10 +131,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "search_faqs",
         "description": (
-            "Search Alcovia program FAQs for current policies and general guidance (rescheduling rules, "
-            "refunds, winter break dates, workshop schedule, mentor changes, pausing, payments, app, privacy). "
+            "Search Alcovia program FAQs for current policies and guidance (rescheduling, refunds, winter break, "
+            "workshops, mentor changes, pausing, payments, app, privacy). Returns up to 5 ranked results "
+            "(faq_id, question, answer, updated_at), normalizing US/UK spelling and common synonyms. "
             "Supersedes outdated FAQ versions automatically and restricts internal FAQs to role='coach'. "
-            "Returns an empty 'results' list when no FAQ answers the query—never guess or fabricate policy if empty. "
+            "Returns {'results': []} when no FAQ answers the query—never guess or fabricate policy if empty. "
             "Errors: 'invalid_request' if query is empty or non-string; 'forbidden' if caller_id/role is unrecognized."
         ),
         "input_schema": {
@@ -156,14 +156,17 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "reschedule_session",
         "description": (
-            "Move an existing upcoming 'scheduled' session to a new date and time ('new_datetime' in ISO-8601 format, "
-            "e.g. '2026-12-28T17:30:00+05:30'). This mutates the schedule and logs the action. "
-            "Enforces all Alcovia scheduling rules: (1) caller must own/parent/coach the session's student; "
+            "Move an existing upcoming 'scheduled' session to new_datetime (ISO-8601, "
+            "e.g. '2026-12-28T17:30:00+05:30') and return the updated session object. "
+            "Mutates the schedule and appends to actions_log.jsonl. "
+            "Evaluated against simulated now ('2026-12-21T10:00:00+05:30', Asia/Kolkata): "
+            "(1) caller must own/parent/coach the student; "
             "(2) session must be 'scheduled' and not started, completed, cancelled, or for a paused student; "
-            "(3) at least 12 hours' notice from current time before both the original session start and the new time; "
+            "(3) at least 12 hours' notice before both the original session start and new_datetime; "
             "(4) at most 3 reschedules per student per calendar month; "
             "(5) no sessions during winter break (30 Dec to 3 Jan) or 2nd/4th Saturday workshops (11:00-13:00 IST); "
             "(6) no overlap with another scheduled session of the same student or mentor. "
+            "When policy refuses a move (e.g. <12h notice, quota hit, paused student), call escalate_to_coach instead. "
             "Errors: 'forbidden' for unauthorized caller; 'not_found' for unknown session_id; "
             "'needs_clarification' if new_datetime lacks a specific time or is ambiguous prose; "
             "'invalid_request' for policy refusals or invalid inputs."
@@ -191,9 +194,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "escalate_to_coach",
         "description": (
-            "Create a follow-up task assigned to the student's guidance coach when a request cannot be handled "
-            "directly by self-service tools (mentor change, programme pause, schedule conflicts, billing, wellbeing). "
-            "Logs an actionable task without sending an immediate message. "
+            "Create a follow-up task auto-assigned to the student's existing guidance coach (returns task with "
+            "task_id, student_id, coach_id, reason) when self-service tools cannot resolve the request "
+            "(mentor change, programme pause, schedule conflicts, billing, wellbeing, or blocked reschedules). "
+            "Appends to actions_log.jsonl without sending an immediate message. "
             "Errors: 'forbidden' if caller cannot act for student_id; 'not_found' if student_id does not exist; "
             "'invalid_request' if reason or summary is empty; "
             "'needs_clarification' if student_id is omitted by a multi-student caller."
@@ -226,7 +230,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "log_feedback",
         "description": (
-            "Record feedback, praise, or a complaint about sessions, workshops, mentors, or the app. "
+            "Record feedback, praise, or a complaint about sessions, workshops, mentors, or the app "
+            "(returns feedback with feedback_id, student_id) and appends it to actions_log.jsonl. "
             "Use when a teen, parent, or coach shares qualitative feedback for the operations team. "
             "Errors: 'forbidden' if caller cannot act for student_id; 'not_found' if student_id does not exist; "
             "'invalid_request' if text is empty; "
@@ -376,100 +381,103 @@ def handle_search_faqs(store: AlcoviaStore, caller: CallerContext, args: dict[st
     return {"results": results}
 
 
+def _validate_reschedule(
+    store: AlcoviaStore,
+    caller: CallerContext,
+    raw_session_id: str,
+    raw_new_datetime: Any,
+) -> tuple[dict[str, Any], str, Any, tuple[str, int, int], int]:
+    """Validate authorization, session lifecycle, notice, blackout, quota, and overlaps."""
+    session_id = raw_session_id.upper()
+    sess = store.sessions.get(session_id)
+    if sess is None:
+        raise ToolError(ErrorCode.NOT_FOUND, f"Session '{raw_session_id}' was not found.")
+
+    sid = authorize_student(store, caller, sess["student_id"])
+    student = store.students[sid]
+    if student["status"] == "paused":
+        raise ToolError(
+            ErrorCode.INVALID_REQUEST,
+            f"Cannot reschedule session '{session_id}' while student '{sid}' has status 'paused'.",
+        )
+    if sess["status"] == "cancelled":
+        raise ToolError(ErrorCode.INVALID_REQUEST, f"Session '{session_id}' is cancelled and cannot be rescheduled.")
+    if sess["status"] != "scheduled" or sess["start_dt"] <= store.now:
+        raise ToolError(
+            ErrorCode.INVALID_REQUEST,
+            f"Session '{session_id}' has already started or completed and cannot be rescheduled.",
+        )
+    if sess["start_dt"] - store.now < RESCHEDULE_MIN_NOTICE:
+        hours_left = (sess["start_dt"] - store.now).total_seconds() / 3600
+        raise ToolError(
+            ErrorCode.INVALID_REQUEST,
+            f"Sessions require at least 12 hours' notice to reschedule; "
+            f"'{session_id}' starts in {hours_left:.1f} hours.",
+        )
+
+    new_dt = parse_requested_datetime(raw_new_datetime, store.tz)
+    if new_dt <= store.now or (new_dt - store.now) < RESCHEDULE_MIN_NOTICE:
+        raise ToolError(
+            ErrorCode.INVALID_REQUEST,
+            "New session time must be at least 12 hours after the current time "
+            f"({format_ist(store.now, store.tz)}).",
+        )
+    if new_dt == sess["start_dt"]:
+        raise ToolError(
+            ErrorCode.INVALID_REQUEST,
+            f"Session '{session_id}' is already scheduled at {sess['start']}.",
+        )
+
+    duration = sess["duration_min"]
+    if is_in_winter_break(new_dt, store.tz, duration_min=duration):
+        raise ToolError(
+            ErrorCode.INVALID_REQUEST,
+            "Sessions cannot be scheduled during winter break (30 December to 3 January inclusive).",
+        )
+    if overlaps_workshop(new_dt, duration, store.tz):
+        raise ToolError(
+            ErrorCode.INVALID_REQUEST,
+            "Requested time overlaps a program workshop (2nd and 4th Saturdays, 11:00 to 13:00 IST).",
+        )
+
+    month_key = (sid, store.now.year, store.now.month)
+    used_reschedules = store.reschedule_counts.get(month_key, 0)
+    if used_reschedules >= MAX_RESCHEDULES_PER_MONTH:
+        raise ToolError(
+            ErrorCode.INVALID_REQUEST,
+            f"Student '{sid}' has already reached the monthly limit of {MAX_RESCHEDULES_PER_MONTH} reschedules.",
+        )
+
+    new_end = new_dt + timedelta(minutes=duration)
+    for other in store.sessions.values():
+        if other["session_id"] == session_id or other["status"] != "scheduled" or other["start_dt"] <= store.now:
+            continue
+        other_start = other["start_dt"]
+        other_end = other_start + timedelta(minutes=other["duration_min"])
+        if new_dt < other_end and new_end > other_start:
+            if other["student_id"] == sid:
+                raise ToolError(
+                    ErrorCode.INVALID_REQUEST,
+                    f"Requested time conflicts with student '{sid}'s existing session "
+                    f"'{other['session_id']}' at {other['start']}.",
+                )
+            if other["mentor_id"] == sess["mentor_id"]:
+                raise ToolError(
+                    ErrorCode.INVALID_REQUEST,
+                    f"Requested time conflicts with mentor {sess['mentor_name']}'s existing session "
+                    f"'{other['session_id']}' at {other['start']}.",
+                )
+    return sess, sid, new_dt, month_key, used_reschedules
+
+
 def handle_reschedule_session(store: AlcoviaStore, caller: CallerContext, args: dict[str, Any]) -> dict[str, Any]:
     _validate_allowed_keys(args, {"session_id", "new_datetime"})
     raw_session_id = _require_non_empty_str(args.get("session_id"), "session_id")
-    session_id = raw_session_id.upper()
 
     with store.lock:
-        sess = store.sessions.get(session_id)
-        if sess is None:
-            raise ToolError(ErrorCode.NOT_FOUND, f"Session '{raw_session_id}' was not found.")
-
-        sid = authorize_student(store, caller, sess["student_id"])
-        student = store.students[sid]
-        if student["status"] == "paused":
-            raise ToolError(
-                ErrorCode.INVALID_REQUEST,
-                f"Cannot reschedule session '{session_id}' while student '{sid}' has status 'paused'.",
-            )
-
-        if sess["status"] == "cancelled":
-            raise ToolError(
-                ErrorCode.INVALID_REQUEST,
-                f"Session '{session_id}' is cancelled and cannot be rescheduled.",
-            )
-        if sess["status"] != "scheduled" or sess["start_dt"] <= store.now:
-            raise ToolError(
-                ErrorCode.INVALID_REQUEST,
-                f"Session '{session_id}' has already started or completed and cannot be rescheduled.",
-            )
-
-        if sess["start_dt"] - store.now < RESCHEDULE_MIN_NOTICE:
-            hours_left = (sess["start_dt"] - store.now).total_seconds() / 3600
-            raise ToolError(
-                ErrorCode.INVALID_REQUEST,
-                f"Sessions require at least 12 hours' notice to reschedule; "
-                f"'{session_id}' starts in {hours_left:.1f} hours.",
-            )
-
-        new_dt = parse_requested_datetime(args.get("new_datetime"), store.tz)
-        if new_dt <= store.now or (new_dt - store.now) < RESCHEDULE_MIN_NOTICE:
-            raise ToolError(
-                ErrorCode.INVALID_REQUEST,
-                "New session time must be at least 12 hours after the current time "
-                f"({format_ist(store.now, store.tz)}).",
-            )
-
-        if new_dt == sess["start_dt"]:
-            raise ToolError(
-                ErrorCode.INVALID_REQUEST,
-                f"Session '{session_id}' is already scheduled at {sess['start']}.",
-            )
-
-        duration = sess["duration_min"]
-        if is_in_winter_break(new_dt, store.tz, duration_min=duration):
-            raise ToolError(
-                ErrorCode.INVALID_REQUEST,
-                "Sessions cannot be scheduled during winter break (30 December to 3 January inclusive).",
-            )
-
-        if overlaps_workshop(new_dt, duration, store.tz):
-            raise ToolError(
-                ErrorCode.INVALID_REQUEST,
-                "Requested time overlaps a program workshop (2nd and 4th Saturdays, 11:00 to 13:00 IST).",
-            )
-
-        month_key = (sid, store.now.year, store.now.month)
-        used_reschedules = store.reschedule_counts.get(month_key, 0)
-        if used_reschedules >= MAX_RESCHEDULES_PER_MONTH:
-            raise ToolError(
-                ErrorCode.INVALID_REQUEST,
-                f"Student '{sid}' has already reached the monthly limit of {MAX_RESCHEDULES_PER_MONTH} reschedules.",
-            )
-
-        new_end = new_dt + timedelta(minutes=duration)
-        for other in store.sessions.values():
-            if other["session_id"] == session_id or other["status"] != "scheduled":
-                continue
-            if other["start_dt"] <= store.now:
-                continue
-            other_start = other["start_dt"]
-            other_end = other_start + timedelta(minutes=other["duration_min"])
-            if new_dt < other_end and new_end > other_start:
-                if other["student_id"] == sid:
-                    raise ToolError(
-                        ErrorCode.INVALID_REQUEST,
-                        f"Requested time conflicts with student '{sid}'s existing session "
-                        f"'{other['session_id']}' at {other['start']}.",
-                    )
-                if other["mentor_id"] == sess["mentor_id"]:
-                    raise ToolError(
-                        ErrorCode.INVALID_REQUEST,
-                        f"Requested time conflicts with mentor {sess['mentor_name']}'s existing session "
-                        f"'{other['session_id']}' at {other['start']}.",
-                    )
-
+        sess, sid, new_dt, month_key, used_reschedules = _validate_reschedule(
+            store, caller, raw_session_id, args.get("new_datetime")
+        )
         previous_start = sess["start"]
         sess["start_dt"] = new_dt
         sess["start"] = format_ist(new_dt, store.tz)
@@ -481,7 +489,7 @@ def handle_reschedule_session(store: AlcoviaStore, caller: CallerContext, args: 
             caller_id=caller.caller_id,
             role=caller.role,
             student_id=sid,
-            args={"session_id": session_id, "new_datetime": sess["start"]},
+            args={"session_id": sess["session_id"], "new_datetime": sess["start"]},
             result={"session": public_sess, "previous_start": previous_start},
         )
         return {"session": public_sess}

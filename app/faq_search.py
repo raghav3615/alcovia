@@ -142,6 +142,12 @@ _QUERY_SYNONYMS: dict[str, list[str]] = {
 }
 
 
+_PHRASE_ALIASES: tuple[tuple[str, str], ...] = (
+    (r"\bno[-\s]+shows?\b", "noshow"),
+    (r"\bnew\s+years?\b", "winter break"),
+)
+
+
 def _normalize_token(tok: str) -> str:
     tok = _SPELLING_MAP.get(tok, tok)
     if len(tok) > 4 and tok.endswith("ies"):
@@ -156,7 +162,10 @@ def _normalize_token(tok: str) -> str:
 
 
 def tokenize(text: str, keep_stopwords: bool = False) -> list[str]:
-    raw_tokens = re.findall(r"[a-z0-9]+", text.lower())
+    lowered = text.lower()
+    for pattern, replacement in _PHRASE_ALIASES:
+        lowered = re.sub(pattern, replacement, lowered)
+    raw_tokens = re.findall(r"[a-z0-9]+", lowered)
     out: list[str] = []
     for raw in raw_tokens:
         if not keep_stopwords and raw in _STOPWORDS:

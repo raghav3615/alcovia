@@ -139,3 +139,46 @@ def test_parse_now_and_tz_falls_back_without_tzdata(monkeypatch):
     )
     assert now_dt.isoformat(timespec="seconds") == "2026-12-21T10:00:00+05:30"
     assert tz.utcoffset(now_dt).total_seconds() == 5.5 * 3600
+
+
+def test_all_active_faqs_and_paraphrases_rank_first(client):
+    queries = [
+        ("teen", "ST001", "what is alcovia program", "F001"),
+        ("parent", "P001", "how much notice to move a call", "F017"),
+        ("parent", "P001", "can I get my money back", "F018"),
+        ("teen", "ST001", "how long is a mentor session", "F004"),
+        ("teen", "ST001", "no show session", "F005"),
+        ("teen", "ST001", "how do I reach my coach", "F006"),
+        ("parent", "P001", "when do I get my monthly report", "F007"),
+        ("teen", "ST001", "how do I install the app", "F008"),
+        ("teen", "ST001", "are workshops on Saturdays", "F009"),
+        ("teen", "ST001", "can I switch my mentor", "F010"),
+        ("parent", "P001", "how do I freeze my account for exams", "F011"),
+        ("teen", "ST001", "what is a roadmap", "F012"),
+        ("parent", "P001", "how is progress tracked", "F013"),
+        ("parent", "P001", "installments UPI payment methods", "F014"),
+        ("parent", "P001", "can siblings get a discount", "F015"),
+        ("parent", "P001", "when is the Christmas break", "F016"),
+        ("parent", "P001", "is my child data safe and private", "F019"),
+        ("coach", "C01", "max renewal discount", "F020"),
+        ("coach", "C01", "how fast do escalations get resolved", "F021"),
+        ("parent", "P001", "whatsapp support timings", "F022"),
+        ("teen", "ST001", "will I get a certificate", "F023"),
+        ("parent", "P001", "can you write my college essay", "F024"),
+    ]
+    for role, cid, query, expected_id in queries:
+        res = call_tool(client, "search_faqs", cid, role, {"query": query})
+        assert res["ok"] is True
+        results = res["data"]["results"]
+        assert results and results[0]["faq_id"] == expected_id, (query, results)
+
+
+def test_get_progress_single_day_inclusive_boundary(client):
+    res = call_tool(
+        client,
+        "get_progress",
+        "P012",
+        "parent",
+        {"student_id": "ST012", "from": "2026-12-10", "to": "2026-12-10"},
+    )
+    assert [e["log_id"] for e in res["data"]["entries"]] == ["L047"]
